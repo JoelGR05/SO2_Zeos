@@ -2,6 +2,11 @@
 #include <types.h>
 
 #include <mm_address.h>
+#include <mm.h>
+#include <sched.h>
+
+/* Primera página del heap de malloc en la tabla de usuario (= HEAP_FIRST de sys.c) */
+#define HEAP_FIRST_PAG (2*NUM_PAG_DATA + NUM_PAG_CODE)
 
 void copy_data(void *start, void *dest, int size)
 {
@@ -64,7 +69,7 @@ int copy_to_user(void *start, void *dest, int size)
  */
 int access_ok(int type, const void * addr, unsigned long size)
 {
-  unsigned long addr_ini, addr_fin;
+  unsigned long addr_ini, addr_fin, pag;
 
   addr_ini=(((unsigned long)addr)>>12);
   addr_fin=((((unsigned long)addr)+size)>>12);
@@ -77,10 +82,22 @@ int access_ok(int type, const void * addr, unsigned long size)
       if ((addr_ini>=PAG_LOG_INIT_DATA)&&
           (addr_fin<=PAG_LOG_INIT_DATA+NUM_PAG_DATA))
 	  return 1;
+      break;   /* no caer al default: el código no se puede escribir */
     default:
       if ((addr_ini>=PAG_LOG_INIT_DATA)&&
           (addr_fin<=(PAG_LOG_INIT_DATA+NUM_PAG_CODE+NUM_PAG_DATA)))
           return 1;
   }
-  return 0;
+
+  /* válido si todas las páginas del bloque están en la zona
+     del heap y mapeadas en la tabla de usuario del proceso actual */
+  if (size == 0) return 0;
+  addr_fin = (((unsigned long)addr) + size - 1) >> 12;   // última página tocada
+  if (addr_ini < PAG_LOG_INIT_DATA + HEAP_FIRST_PAG ||
+      addr_fin >= PAG_LOG_INIT_DATA + TOTAL_PAGES) return 0;
+
+  page_table_entry *UTP = (page_table_entry *)(get_frame(get_DIR(current()), 1) << 12);
+  for (pag = addr_ini; pag <= addr_fin; pag++)
+    if (!UTP[pag - PAG_LOG_INIT_DATA].bits.present) return 0;
+  return 1;
 }

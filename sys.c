@@ -159,7 +159,7 @@ int sys_fork(void)
   }
   set_cr3(dir_padre); // flush del TLB
 
-  // Heap: el hijo hereda una copia de toda página presente del padre
+  // el hijo hereda una copia de toda página presente del padre
   // a partir de HEAP_FIRST (la cabecera de cada región va dentro)
   int p;
   for (p = HEAP_FIRST; p < TOTAL_PAGES; p++) {
@@ -175,12 +175,12 @@ int sys_fork(void)
       return -ENOMEM;
     }
 
-    set_ss_pag(UTP_hijo, p, frame, 1);               // el hijo la ve en p
-    set_ss_pag(UTP_padre, TEMP_FIRST, frame, 0);     // el padre, en TEMP
+    set_ss_pag(UTP_hijo, p, frame, 1); // el hijo la ve en p
+    set_ss_pag(UTP_padre, TEMP_FIRST, frame, 0); // el padre, en TEMP
     copy_data((void *) (L_USER_START + p * PAGE_SIZE),
               (void *) (L_USER_START + TEMP_FIRST * PAGE_SIZE), PAGE_SIZE);
     del_ss_pag(UTP_padre, TEMP_FIRST);
-    set_cr3(dir_padre);                              // flush: se reutiliza TEMP_FIRST
+    set_cr3(dir_padre); // flush: se reutiliza TEMP_FIRST
   }
 
   hijo->task.PID = next_pid++;
@@ -288,17 +288,12 @@ int sys_read(char *b, int maxchars) {
  * malloc/free: cada región ocupa páginas completas a partir de HEAP_FIRST.
  * Al principio de la región se guarda una cabecera (int) con los bytes
  * pedidos, y malloc devuelve la dirección justo después de la cabecera.
- *
- *   inicio de página                         
- *   [ num_bytes | datos del usuario ...      | sobra ]
- *                ^ dirección devuelta
- */
-#define HEAP_PAGES(bytes) (((bytes) + sizeof(int) + PAGE_SIZE - 1) / PAGE_SIZE)
-
+ *         
+ */ 
 int sys_malloc(int num_bytes) {
   if (num_bytes <= 0) return -EINVAL;
-  int npages = HEAP_PAGES(num_bytes);              // incluye la cabecera
-
+// páginas necesarias para num_bytes + la cabecera, redondeando hacia arriba
+  int npages = (num_bytes + sizeof(int) + PAGE_SIZE - 1) / PAGE_SIZE;
   page_table_entry *UTP = (page_table_entry *) (get_frame(get_DIR(current()), 1) << 12);
 
   // npages páginas lógicas consecutivas libres
@@ -324,27 +319,29 @@ int sys_malloc(int num_bytes) {
     set_ss_pag(UTP, first_page + j, frame, 1);
   }
 
-  // cabecera al principio de la región (página del propio proceso, ya mapeada)
+  // cabecera al principio de la región
   int *cab = (int *) (L_USER_START + first_page * PAGE_SIZE);
   *cab = num_bytes;
-  return (int) (cab + 1);                          // justo después de la cabecera
+  return (int) (cab + 1); // justo después de la cabecera
 }
 
 int sys_free(char *region) {
   if (region == NULL) return -EINVAL;
 
-  int *cab = (int *) region - 1;                   // la cabecera está justo antes
+  int *cab = (int *) region - 1; // la cabecera está justo antes
   unsigned int dir = (unsigned int) cab;
-  if (dir & (PAGE_SIZE - 1)) return -EINVAL;       // no es el inicio de una región
+  if (dir & 0xFFF == 0) return -EINVAL; // no es el inicio de una región si los 12 bits de offset son 0
   if (dir < L_USER_START) return -EINVAL;
+
   int first_page = (dir - L_USER_START) / PAGE_SIZE;
   if (first_page < HEAP_FIRST || first_page >= TOTAL_PAGES) return -EINVAL;
 
   page_table_entry *UTP = (page_table_entry *) (get_frame(get_DIR(current()), 1) << 12);
   if (UTP[first_page].bits.present == 0) return -EINVAL;   // no reservada (o doble free)
 
-  int npages = HEAP_PAGES(*cab);
-  if (*cab <= 0 || first_page + npages > TOTAL_PAGES) return -EINVAL;  // cabecera corrupta
+  // mismo cálculo que en malloc: bytes de la región + cabecera
+  int npages = (*cab + sizeof(int) + PAGE_SIZE - 1) / PAGE_SIZE; 
+  if (*cab <= 0 || first_page + npages > TOTAL_PAGES) return -EINVAL; 
 
   for (int j = 0; j < npages; j++) {
     if (UTP[first_page + j].bits.present == 0) break;
@@ -352,6 +349,6 @@ int sys_free(char *region) {
     del_ss_pag(UTP, first_page + j);
   }
 
-  set_cr3(get_DIR(current()));                     // flush del TLB
+  set_cr3(get_DIR(current()));                     
   return 0;
 }

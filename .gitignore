@@ -1,1 +1,19 @@
+# Objetos y ensamblador generado por el preprocesador
+*.o
+*.s
+
+# Ejecutables e imágenes generados por make
+system
+user
+build
+bootsect
+zeos.bin
+system.out
+user.out
+
+# Log de Bochs
+bochsout.txt
+
+# Configuración del IDE (es de cada uno)
 .idea/
+.vscode/
