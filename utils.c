@@ -88,7 +88,7 @@ int access_ok(int type, const void * addr, unsigned long size)
           (addr_fin<=(PAG_LOG_INIT_DATA+NUM_PAG_CODE+NUM_PAG_DATA)))
           return 1;
   }
-
+º
   /* válido si todas las páginas del bloque están en la zona
      del heap y mapeadas en la tabla de usuario del proceso actual */
   if (size == 0) return 0;

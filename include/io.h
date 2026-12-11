@@ -31,4 +31,9 @@ void printk_color(char *string, Color color);
 void printc_color(char c, Color color);
 void print_hex(long val);
 
+void set_cursor(int x, int y);
+void set_color(int fg, int bg);
+void delete_char(void);
+void clear_screen(void);
+
 #endif  /* __IO_H__ */

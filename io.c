@@ -15,7 +15,8 @@
 #define NUM_COLUMNS 80
 #define NUM_ROWS    25
 
-Byte x, y=19;
+Byte x, y=19; //cursor
+Byte attr = 0x02;   // color actual: fondo (bits 4-6) y texto (bits 0-3)
 
 
 void printc(char c)
@@ -28,7 +29,7 @@ void printc(char c)
   }
   else
   {
-    Word ch = (Word) (c & 0x00FF) | 0x0200;
+    Word ch = (Word) (c & 0x00FF) | (attr << 8);
 	Word *screen = (Word *)0xb8000;
 	screen[(y * NUM_COLUMNS + x)] = ch;
     if (++x >= NUM_COLUMNS)
@@ -94,4 +95,35 @@ void print_hex(long val)
     printc(hex_digits[(val >> i) & 0xF]); //Aisla los 4 bits indicados por i, convierte ese valor en su 
                                           //dígito hexadecimal equivalente mediante la tabla e imprime el caracter en pantalla.
   }
+}
+
+void set_cursor(int cx, int cy)
+{
+  if (cx >= 0 && cx < NUM_COLUMNS && cy >= 0 && cy < NUM_ROWS) {
+    x = cx;
+    y = cy;
+  }
+}
+
+void set_color(int col_texto, int fondo)
+{
+  if (col_texto >= 0 && col_texto < 16 && fondo >= 0 && fondo < 8) {
+    attr = (fondo << 4) | col_texto;
+  }
+}
+
+void delete_char(void)
+{
+  Word *screen = (Word *)0xb8000;
+  screen[y * NUM_COLUMNS + x] = ' ' | (attr << 8);
+}
+
+void clear_screen(void)
+{
+  Word *screen = (Word *)0xb8000;
+  int i;
+  for (i = 0; i < NUM_COLUMNS * NUM_ROWS; i++)
+    screen[i] = ' ' | (attr << 8);
+  x = 0;
+  y = 0;
 }

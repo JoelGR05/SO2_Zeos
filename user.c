@@ -16,8 +16,8 @@ void print_int(int v) {
   write(1, s, strlen(s));
 }
 
-int __attribute__ ((__section__(".text.main")))
-  main(void)
+/* Pruebas del milestone 3 (malloc/free) */
+void test_malloc(void)
 {
   int i;
 
@@ -69,5 +69,62 @@ int __attribute__ ((__section__(".text.main")))
   write(1, "6) mallocs pequenos (100=sin limite): ", 38); print_int(n);
   write(1, "\n", 1);
 
+  }
+
+void print(char *s)
+{
+  write(1, s, strlen(s));
+}
+
+void pausa(void)
+{
+  char c;
+  read(&c, 1);
+}
+
+void test_screen(void)
+{
+  print("\x1b[7;0m\x1b[2J");   // gris sobre negro, borrar pantalla
+  pausa();               
+  print("1) Pantalla borrada, cursor en (0,0)");
+  pausa();
+
+  print("\x1b[5;10H2) Fila 5, columna 10");
+  pausa();
+
+  print("\x1b[7;10H\x1b[4;0m3) Rojo sobre negro ");
+  pausa();
+  print("\x1b[15;1mBlanco sobre azul");
+  pausa();
+  print("\x1b[14;2m Amarillo sobre verde \x1b[7;0m");
+  pausa();
+
+  print("\x1b[9;10H4) Borrar la X: [X]");
+  pausa();
+  print("\x1b[9;27H\x1b[P");                        // la X está en la columna 27
+  pausa();
+
+  print("\x1b[11;10H5) Secuencia partida en dos write: "); // comprobamos esto porque el sys_write escribe a trozos y llama a sys_write_console una vez por trozo
+  pausa();
+  print("\x1b[2;");                                  // primera mitad
+  pausa();
+  print("0mVERDE\x1b[7;0m");                         // segunda mitad
+  pausa();
+
+  print("\x1b[13;10H6) Fuera de rango (no se mueve): ");
+  pausa();
+  print("\x1b[99;99HOK");
+  pausa();
+
+  print("\x1b[15;10H7) Esquina abajo a la derecha ->");
+  pausa();
+  print("\x1b[24;79H*");
+  pausa();
+}
+
+int __attribute__ ((__section__(".text.main")))
+  main(void)
+{
+  test_malloc();
   while (1) {}
 }

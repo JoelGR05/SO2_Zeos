@@ -16,8 +16,6 @@ extern int kb_wanted;
 
 
 int sys_write_console(char *buffer,int size);
-#endif /* DEVICES_H__*/
-
 
 int bufferIsEmpty();
 
@@ -30,3 +28,8 @@ int addToBuffer(char c);
 // lee del buffer del teclado en la posicion de tail y actualiza tail y count. Retorna el nombre de caracteres 
 // leidos (0 si esta vacio). Si se lee algun caracter.
 int readFromBuffer(char* b, int maxchars);
+
+#endif /* DEVICES_H__*/
+
+
+
