@@ -34,7 +34,8 @@ SYSOBJ = \
 	utils.o \
 	list.o \
 	hardware.o \
-	switch.o
+	switch.o \
+	sem.o
 
 LIBZEOS = -L . -l zeos
 
@@ -96,6 +97,8 @@ libc.o:libc.c $(INCLUDEDIR)/libc.h $(INCLUDEDIR)/errno.h
 mm.o:mm.c $(INCLUDEDIR)/types.h $(INCLUDEDIR)/mm.h
 
 sys.o:sys.c $(INCLUDEDIR)/devices.h $(INCLUDEDIR)/errno.h
+
+sem.o:sem.c $(INCLUDEDIR)/list.h
 
 utils.o:utils.c $(INCLUDEDIR)/utils.h
 

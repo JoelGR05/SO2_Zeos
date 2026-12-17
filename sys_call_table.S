@@ -15,10 +15,10 @@ ENTRY (sys_call_table)
 	.long sys_gettime    // 10
 	.long sys_create_thread // 11
 	.long sys_exit_thread // 12
-	.long sys_ni_syscall // 13
-	.long sys_ni_syscall // 14
-	.long sys_ni_syscall // 15
-	.long sys_ni_syscall // 16
+	.long sys_semCreate // 13
+	.long sys_semWait // 14
+	.long sys_semSignal // 15
+	.long sys_semDestroy // 16
 	.long sys_ni_syscall // 17
 	.long sys_ni_syscall // 18
 	.long sys_ni_syscall // 19

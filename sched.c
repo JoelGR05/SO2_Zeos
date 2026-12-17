@@ -60,6 +60,7 @@ void init_idle(void)
     union task_union *idle_p = (union task_union *)(idle_frame << 12);
     set_ss_pag(SPT, idle_frame, idle_frame, 0);
     idle_p->task.PID = 0;
+	idle_p->task.sem_waiting = NULL;
 	INIT_LIST_HEAD(&idle_p->task.threads);
     idle_p->task.dir_pages_baseAddr = DirAddress;
     idle_p->task.quantum = QUANTUM;
@@ -124,6 +125,7 @@ void init_task1(void)
 	union task_union *main_p = (union task_union *) (p_frame << 12);
 	set_ss_pag(STP, p_frame, p_frame, 0);
 	main_p->task.PID = 1;
+	main_p->task.sem_waiting = NULL;
 	INIT_LIST_HEAD(&main_p->task.threads);
 	main_p->task.quantum = QUANTUM;
 	main_p->task.state = ST_RUN;

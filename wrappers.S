@@ -310,3 +310,139 @@ return_sysenter_et: // nunca retorna
 
 	popl %ebp
 	ret
+
+ENTRY(semCreate)
+    pushl %ebp
+    movl %esp, %ebp
+
+    movl 8(%ebp), %edx
+
+    movl $13, %eax
+
+    pushl $return_sysenter_sc
+
+    pushl %ebp
+    movl %esp, %ebp
+
+    sysenter
+
+return_sysenter_sc:
+    popl %ebp
+    addl $4, %esp
+
+    cmpl $0, %eax
+    jl error_sc
+
+    popl %ebp
+    ret
+
+error_sc:
+    negl %eax
+    movl %eax, errno
+
+    movl $-1, %eax
+
+    popl %ebp
+    ret
+
+ENTRY(semWait)
+    pushl %ebp
+    movl %esp, %ebp
+
+    movl 8(%ebp), %edx
+
+    movl $14, %eax
+
+    pushl $return_sysenter_sw
+
+    pushl %ebp
+    movl %esp, %ebp
+
+    sysenter
+
+return_sysenter_sw:
+    popl %ebp
+    addl $4, %esp
+
+    cmpl $0, %eax
+    jl error_sw
+
+    popl %ebp
+    ret
+
+error_sw:
+    negl %eax
+    movl %eax, errno
+
+    movl $-1, %eax
+
+    popl %ebp
+    ret
+
+ENTRY(semSignal)
+    pushl %ebp
+    movl %esp, %ebp
+
+    movl 8(%ebp), %edx
+
+    movl $15, %eax
+
+    pushl $return_sysenter_ss
+
+    pushl %ebp
+    movl %esp, %ebp
+
+    sysenter
+
+return_sysenter_ss:
+    popl %ebp
+    addl $4, %esp
+
+    cmpl $0, %eax
+    jl error_ss
+
+    popl %ebp
+    ret
+
+error_ss:
+    negl %eax
+    movl %eax, errno
+
+    movl $-1, %eax
+
+    popl %ebp
+    ret
+
+ENTRY(semDestroy)
+    pushl %ebp
+    movl %esp, %ebp
+
+    movl 8(%ebp), %edx
+
+    movl $16, %eax
+
+    pushl $return_sysenter_sd
+
+    pushl %ebp
+    movl %esp, %ebp
+
+    sysenter
+
+return_sysenter_sd:
+    popl %ebp
+    addl $4, %esp
+
+    cmpl $0, %eax
+    jl error_sd
+
+    popl %ebp
+    ret
+
+error_sd:
+    negl %eax
+    movl %eax, errno
+
+    movl $-1, %eax
+
+    popl %ebp
+    ret

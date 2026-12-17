@@ -80,6 +80,18 @@ void perror(char *msg) {
   case ENOSYS:  
     write(1, "Function not implemented\n", 25);
     break;
+  case ENOMEM:
+    write(1, "Out of memory\n", 14);
+    break;
+  case EPERM:
+    write(1, "Operation not permitted\n", 24);
+    break;
+  case ENOSPC:
+    write(1, "No space left on device\n", 24);
+    break;
+  case EIDRM:
+    write(1, "Identifier removed\n", 19);
+    break;
   default:
     write(1, "Unknown error ", 14);
     char num[12];

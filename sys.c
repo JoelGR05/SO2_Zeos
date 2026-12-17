@@ -2,6 +2,7 @@
  * sys.c - Syscalls implementation
  */
 #include "include/list.h"
+#include "include/sem.h"
 #include <devices.h>
 
 #include <utils.h>
@@ -15,6 +16,8 @@
 #include <sched.h>
 
 #include <errno.h>
+
+#include <sem.h>
 
 #define LECTURA 0
 #define ESCRIPTURA 1
@@ -283,6 +286,8 @@ void sys_exit_thread(void)
 	struct task_struct *t = current();
     int last = list_empty(&t->threads);
 
+    sem_destroy_owned(t->PID); // destruir los semáforos que ha creado (nadie más los puede destruir)
+
     // se borra el thread de la lista y si es el último thread
     // se libera su espacio
     list_del(&t->threads);
@@ -326,6 +331,14 @@ static int kill_threads(struct list_head *queue, page_table_entry *dir)
  * threads están en una cola list_del los saca de ella. Si se mata
  * al lector activo de blocked se pasa el turno al siguiente como
  * haría sys_read al acabar.
+ *
+ * SEMAFOROS: si al eliminar el semaforo de un proceso un hermano se
+ * despierta para dar un error, este será eliminado sin dar ningun
+ * error de todas maneras ya que será encolado immediatamente en
+ * la readyqueue y por lo tanto el mismo exit lo liberará. Este es
+ * un comportamiento deseable ya que solo queremos que un proceso se
+ * libere de esa manera dando un error si sabemos que en un futuro
+ * se va a ejecutar.
  */
 void sys_exit(void)
 {
@@ -336,8 +349,10 @@ void sys_exit(void)
     list_for_each_safe(pos, n, &curr->threads) {
       struct task_struct *t = list_entry(pos, struct task_struct, threads);
       if (list_first(&blocked) == &t -> list) lector_muerto = 1;
+      if (t->sem_waiting) t->sem_waiting->count++; //deshacer el decremento de presencia en la list
       list_del(&t->list); // eliminar de la cola en la que se encuentre
       list_del(pos); // eliminar de la lista de threads
+      sem_destroy_owned(t->PID); // destruimos sus semaforos
       free_frame(((unsigned int) t) >> 12);
     }
 

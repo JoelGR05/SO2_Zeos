@@ -19,7 +19,7 @@ extern struct task_struct * idle_task;
 #define QUANTUM			20
 
 enum state_t { ST_RUN, ST_READY, ST_BLOCKED };
-
+struct sem;
 
 struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
@@ -29,6 +29,8 @@ struct task_struct {
   unsigned long kernel_esp;
   int quantum; // ticks que le corresponden en cada turno
   enum state_t state;
+  struct sem *sem_waiting; // semáforo en el que está bloqueado el proceso o NULL
+  int sem_result; // return de sem_wait
 };
 
 union task_union {

@@ -44,4 +44,20 @@ int create_thread(void (*function)(void *), void * arg, void *stack);
 // Destruye el thread que la llama
 void exit_thread(void);
 
+// Crea un semáforo con contador inicial initial_value y
+// devuelve su ID o -1
+int semCreate(int initial_value);
+
+//Decrementa el contador; si queda negativo, bloquea. Devuelve 0 o -1
+// (errno == EIDRM si el semáforo se destruye mientras espera)
+int semWait(int semid);
+
+// Incrementa el contador y despierta al primer bloqueado;
+// devuelve 0 o -1
+int semSignal(int semid);
+
+// Destruye el semáforo (Sólo lo puede ejecutar el thread que ha
+// creado el semáforo) devuelve 0 o -1
+int semDestroy(int semid);
+
 #endif  /* __LIBC_H__ */

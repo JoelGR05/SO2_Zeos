@@ -358,9 +358,133 @@ void test_threads(void)
     print ("FIN PRUEBAS THREADS\n");
 
 }
+
+
+volatile int sem_id, sem_fin;
+volatile int contador_sc = 0;
+volatile int hechos = 0;
+
+/* 3) exclusión mutua: dos threads suman con una sección crítica */
+void hilo_suma(void *arg)
+{
+  int i;
+  for (i = 0; i < 10000; i++) {
+    semWait(sem_id);
+    int v = contador_sc;          // leer-sumar-escribir: no atómico
+    contador_sc = v + 1;
+    semSignal(sem_id);
+  }
+  semSignal(sem_fin);             // avisa al main de que ha acabado
+  exit_thread();
+}
+
+/* 4) y 5) un thread espera en un semáforo a 0 */
+volatile int resultado_wait = 0;
+volatile int errno_wait = 0;
+
+void hilo_espera(void *arg)
+{
+  resultado_wait = semWait((int) arg);
+  errno_wait = errno;
+  hechos++;
+  exit_thread();
+}
+
+/* 6) el creador muere y su semáforo desaparece */
+void hilo_crea_y_muere(void *arg)
+{
+  sem_id = semCreate(0);
+  exit_thread();                  // debe destruir sem_id
+}
+
+void test_sems(void)
+{
+  int s, s2, r;
+
+  // 1) creación: ID de usuario >= 100000
+  s = semCreate(1);
+  if (s >= 100000) print("SEM1 OK ID de usuario >= 100000\n");
+  else { print("SEM1 ERROR ID "); print_int(s); print("\n"); }
+
+  // 2) errores
+  if (semCreate(-1) < 0 && errno == EINVAL) print("SEM2 OK valor inicial negativo -> EINVAL\n");
+  else print("SEM2 ERROR valor negativo\n");
+  if (semWait(5) < 0 && errno == EINVAL) print("SEM2 OK ID del sistema -> EINVAL\n");
+  else print("SEM2 ERROR ID del sistema\n");
+  if (semSignal(100000 + 63) < 0 && errno == EINVAL) print("SEM2 OK ID sin crear -> EINVAL\n");
+  else print("SEM2 ERROR ID sin crear\n");
+  semDestroy(s);
+  if (semWait(s) < 0 && errno == EINVAL) print("SEM2 OK semaforo destruido -> EINVAL\n");
+  else print("SEM2 ERROR semaforo destruido\n");
+
+  // 3) exclusión mutua: el total debe ser exacto
+  sem_id = semCreate(1);
+  sem_fin = semCreate(0);
+  contador_sc = 0;
+  create_thread(hilo_suma, 0, &pilas[0][4096]);
+  create_thread(hilo_suma, 0, &pilas[1][4096]);
+  semWait(sem_fin);               // el main se bloquea: no gasta CPU
+  semWait(sem_fin);
+  if (contador_sc == 20000) print("SEM3 OK exclusion mutua (20000)\n");
+  else { print("SEM3 ERROR total "); print_int(contador_sc); print("\n"); }
+  semDestroy(sem_id);
+  semDestroy(sem_fin);
+
+  // 4) bloqueo y desbloqueo: el thread espera hasta el signal
+  s = semCreate(0);
+  hechos = 0;
+  create_thread(hilo_espera, (void *) s, &pilas[0][4096]);
+  espera(30);
+  if (hechos == 0) print("SEM4 OK el thread esta bloqueado\n");
+  else print("SEM4 ERROR el thread no se ha bloqueado\n");
+  semSignal(s);
+  while (hechos == 0);
+  if (resultado_wait == 0) print("SEM4 OK semSignal lo despierta (semWait = 0)\n");
+  else print("SEM4 ERROR resultado de semWait\n");
+
+  // 5) destruir con un thread bloqueado: su semWait devuelve -1 y EIDRM
+  hechos = 0;
+  create_thread(hilo_espera, (void *) s, &pilas[0][4096]);
+  espera(30);
+  semDestroy(s);
+  while (hechos == 0);
+  if (resultado_wait < 0 && errno_wait == EIDRM) print("SEM5 OK destruir despierta con EIDRM\n");
+  else print("SEM5 ERROR destruir con bloqueados\n");
+
+  // 6) solo el creador destruye, y si muere su semáforo desaparece
+  s2 = semCreate(0);
+  sem_id = -1;
+  create_thread(hilo_crea_y_muere, 0, &pilas[0][4096]);
+  espera(30);
+  if (semSignal(sem_id) < 0 && errno == EINVAL) print("SEM6 OK el semaforo del thread muerto ya no existe\n");
+  else print("SEM6 ERROR el semaforo sobrevive a su creador\n");
+  r = fork();
+  if (r == 0) {
+    if (semDestroy(s2) < 0 && errno == EPERM) print("SEM6 OK otro thread no puede destruirlo -> EPERM\n");
+    else print("SEM6 ERROR destruido por otro thread\n");
+    exit();
+  }
+  espera(30);
+
+  // 7) exit() con un thread bloqueado en un semáforo: el contador se restaura
+  r = fork();
+  if (r == 0) {
+    create_thread(hilo_espera, (void *) s2, &pilas[0][4096]);  // count: 0 -> -1
+    espera(30);
+    exit();                                                    // count: -1 -> 0
+  }
+  espera(60);
+  semSignal(s2);           // count: 0 -> 1 (si no se restauró: -1 -> 0)
+  semWait(s2);             // no debe bloquearse
+  print("SEM7 OK exit() restaura el contador del semaforo\n");
+  semDestroy(s2);
+
+  print("Fin pruebas semaforos\n");
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
-  test_threads();
+  test_sems();
   while (1) {}
 }
