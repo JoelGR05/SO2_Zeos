@@ -21,6 +21,11 @@ Byte phys_mem[TOTAL_PAGES];
 #define FREE_FRAME 0
 #define USED_FRAME 1
 
+/* Contador de referencias para cada directorio indexado por su marco para gestión de threads
+ * y poderlos liberar sin eliminar datos de otros threads. Se utilizan solo posiciones que son marcos
+ * de directorio. */
+// Byte dir_refs[TOTAL_PAGES];
+
 
 /* SEGMENTATION */
 /* Memory segements description table */

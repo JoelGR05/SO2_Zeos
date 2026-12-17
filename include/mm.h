@@ -24,6 +24,9 @@ extern Descriptor  *gdt;
 
 extern TSS         tss; 
 
+// extern Byte dir_refs[TOTAL_PAGES];
+#define DIR_FRAME(dir)(((unsigned int) (dir)) >> 12)
+
 void init_mm();
 void set_cr3(page_table_entry *dir);
 void set_pe_flag();

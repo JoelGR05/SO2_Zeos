@@ -25,6 +25,7 @@ struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
   page_table_entry * dir_pages_baseAddr;
   struct list_head list; // es el enganche para poner a la cola de planificación al proceso
+  struct list_head threads; // enlaza en lista circular threads que compartan espacio de direcciones
   unsigned long kernel_esp;
   int quantum; // ticks que le corresponden en cada turno
   enum state_t state;

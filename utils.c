@@ -72,7 +72,7 @@ int access_ok(int type, const void * addr, unsigned long size)
   unsigned long addr_ini, addr_fin, pag;
 
   addr_ini=(((unsigned long)addr)>>12);
-  addr_fin=((((unsigned long)addr)+size)>>12);
+  addr_fin=((((unsigned long)addr)+(size ? size - 1 : 0))>>12);
   if (addr_fin < addr_ini) return 0; //This looks like an overflow ... deny access
 
   switch(type)
@@ -80,15 +80,15 @@ int access_ok(int type, const void * addr, unsigned long size)
     case VERIFY_WRITE:
       /* Should suppose no support for automodifyable code */
       if ((addr_ini>=PAG_LOG_INIT_DATA)&&
-          (addr_fin<=PAG_LOG_INIT_DATA+NUM_PAG_DATA))
+          (addr_fin<PAG_LOG_INIT_DATA+NUM_PAG_DATA))
 	  return 1;
       break;   /* no caer al default: el código no se puede escribir */
     default:
       if ((addr_ini>=PAG_LOG_INIT_DATA)&&
-          (addr_fin<=(PAG_LOG_INIT_DATA+NUM_PAG_CODE+NUM_PAG_DATA)))
+          (addr_fin<(PAG_LOG_INIT_DATA+NUM_PAG_CODE+NUM_PAG_DATA)))
           return 1;
   }
-º
+
   /* válido si todas las páginas del bloque están en la zona
      del heap y mapeadas en la tabla de usuario del proceso actual */
   if (size == 0) return 0;

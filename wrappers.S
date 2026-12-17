@@ -250,3 +250,63 @@ error_fr:
 
     popl %ebp
     ret
+
+ENTRY(create_thread)
+	pushl %ebp
+	movl %esp, %ebp
+
+	pushl %ebx
+
+	movl 8(%ebp), %edx //funció
+	movl 12(%ebp), %ecx //arg
+	movl 16(%ebp), %ebx //stack
+
+	movl $11, %eax
+	pushl $return_sysenter_ct
+
+	pushl %ebp
+	movl %esp, %ebp
+
+	sysenter
+
+return_sysenter_ct:
+	popl %ebp
+	addl $4, %esp
+
+	cmpl $0, %eax
+	jl error_ct
+
+	popl %ebx
+	popl %ebp
+	ret
+
+error_ct:
+	negl %eax
+	movl %eax, errno
+
+	movl $-1, %eax
+
+	popl %ebx
+	popl %ebp
+	ret
+
+ENTRY(exit_thread)
+
+	pushl %ebp
+	movl %esp, %ebp
+
+	movl $12, %eax
+
+	pushl $return_sysenter_et
+
+	pushl %ebp
+	movl %esp, %ebp
+
+	sysenter
+
+return_sysenter_et: // nunca retorna
+	popl %ebp
+	addl $4, %esp
+
+	popl %ebp
+	ret

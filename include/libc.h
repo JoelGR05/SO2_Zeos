@@ -36,4 +36,12 @@ char *malloc(int num_bytes);
 // Libera una región obtenida con malloc; devuelve 0 o -1 si falla
 int free(char *region);
 
+// Crea un thread que ejecuta function con la pila cuya cima es 'stack'.
+// Es obligatorio que el thread se libere con exit_thread.
+// Devuelve su PID o -1 si falla.
+int create_thread(void (*function)(void *), void * arg, void *stack);
+
+// Destruye el thread que la llama
+void exit_thread(void);
+
 #endif  /* __LIBC_H__ */

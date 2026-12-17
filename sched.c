@@ -48,6 +48,7 @@ void init_idle(void)
 	//Directorio de idle
     int dir_frame = alloc_frame();
     page_table_entry *DirAddress = (page_table_entry *)(dir_frame << 12);
+
 	// a diferencia de init_task1, se mapea antes porque no puedes escribir en un marco que no está en la tabla de sistema con la paginación activa.
     set_ss_pag(SPT, dir_frame, dir_frame, 0);
     clear_page_table(DirAddress);
@@ -59,6 +60,7 @@ void init_idle(void)
     union task_union *idle_p = (union task_union *)(idle_frame << 12);
     set_ss_pag(SPT, idle_frame, idle_frame, 0);
     idle_p->task.PID = 0;
+	INIT_LIST_HEAD(&idle_p->task.threads);
     idle_p->task.dir_pages_baseAddr = DirAddress;
     idle_p->task.quantum = QUANTUM;
     idle_p->task.state = ST_RUN; // idle nunca entra en una cola, su estado no cambia
@@ -122,6 +124,7 @@ void init_task1(void)
 	union task_union *main_p = (union task_union *) (p_frame << 12);
 	set_ss_pag(STP, p_frame, p_frame, 0);
 	main_p->task.PID = 1;
+	INIT_LIST_HEAD(&main_p->task.threads);
 	main_p->task.quantum = QUANTUM;
 	main_p->task.state = ST_RUN;
 	quantum_left = QUANTUM;

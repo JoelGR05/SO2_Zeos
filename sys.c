@@ -1,6 +1,7 @@
 /*
  * sys.c - Syscalls implementation
  */
+#include "include/list.h"
 #include <devices.h>
 
 #include <utils.h>
@@ -129,6 +130,8 @@ int sys_fork(void)
   }
   int p_frame = frames[NUM_PAG_DATA];
   int Dir = frames[NUM_PAG_DATA + 1];
+  
+
   int UMarco = frames[NUM_PAG_DATA + 2];
 
   set_ss_pag(SPT, p_frame, p_frame, 0);
@@ -137,6 +140,9 @@ int sys_fork(void)
 
   union task_union *hijo = (union task_union *) (p_frame << 12);
   copy_data(padre, hijo, sizeof(union task_union));
+
+  // no queremos que un exit del hijo también libere al padre
+  INIT_LIST_HEAD(&hijo->task.threads);
 
   // Directorio y tabla de usuario propios la tabla de sistema se comparte
   page_table_entry *dir_hijo = (page_table_entry *) (Dir << 12);
@@ -196,6 +202,156 @@ int sys_fork(void)
 
 
 /*
+ * sys_create_thread - crea un thread que comprate el espacio de direcciones
+ *
+ * Igual que el fork pero sin copiar memoria. Se cambia el EIP (K-5) y el ESP (K-2) de 
+ * usuario del contexto copiado para que sysexit salte
+ * ** ahora tiene un campo más para el argumento de la función y
+ * este se añade al stack de usuario.
+ */
+int sys_create_thread(void (*function)(void * arg), void * arg, void * stack)
+{
+	if (function == NULL) return -EINVAL;
+
+	// Alineamos stack por si se ha pasado desalineada (podría también
+	// lanzarse un error).
+	unsigned long * sp = (unsigned long *) ((unsigned long) stack & ~3);
+	if (!access_ok(VERIFY_WRITE, sp - 2, 2 * sizeof(unsigned long))) return -EFAULT;
+
+	struct task_struct *creador = current();
+	page_table_entry * SPT = get_PT(creador);
+
+	//PCB+ pila del sistema en un marco, mapeado en la tabla de sistema (= fork).
+	int p_frame = alloc_frame();
+	if (p_frame < 0) return -ENOMEM;
+	set_ss_pag(SPT, p_frame, p_frame, 0);
+	union task_union *thread = (union task_union *) (p_frame << 12);
+	copy_data(creador, thread, sizeof(union task_union));
+
+	list_add_tail(&thread->task.threads, &creador->threads);
+
+	// pila de usuario como si se hubiera hecho call function(NULL).
+	*(--sp) = (unsigned long) arg; // parámetro de la función
+	*(--sp) = 0; // falso ret
+
+	thread->stack[KERNEL_STACK_SIZE - 5] = (unsigned long) function; //EIP
+	thread->stack[KERNEL_STACK_SIZE - 2] = (unsigned long) sp; //sp
+
+	thread->task.PID = next_pid++;
+	
+	// cuando se planifique devuelve como si fuera el hijo de un fork.
+	thread->stack[KERNEL_STACK_SIZE - 18] = (unsigned long) ret_from_fork;
+	thread->stack[KERNEL_STACK_SIZE - 19] = 0;
+	thread->task.kernel_esp = (unsigned long) &thread->stack[KERNEL_STACK_SIZE - 19];
+
+	thread->task.state = ST_READY;
+	list_add_tail(&thread->task.list, &readyqueue);
+	return thread->task.PID;
+}
+
+/*
+ * free_user_space - libera datos+pila, heap, tabla de usuario y directorio
+ *
+ * Se llama solo si el directorio tiene 0 referencias (dir_refs[FRAME_DEL_DIRECTORIO] == 0).
+ * Las páginas de código y la tabla de sistema no se liberan porque son compartidas.
+ */
+static void free_user_space(page_table_entry *dir)
+{
+	int UMarco = get_frame(dir, 1);
+	page_table_entry *UTP = (page_table_entry *) (UMarco << 12);
+	int i;
+
+	// liberar los marcos de datos.
+	for (i = 0; i < NUM_PAG_DATA; i++)
+		free_frame(get_frame(UTP, i));
+
+	// liberar las zonas reservadas en el heap.
+	for (i = HEAP_FIRST; i < TOTAL_PAGES; i++)
+		if (UTP[i].bits.present) free_frame(get_frame(UTP, i));
+
+	// liberar directorio y tabla de usuario.
+	free_frame(UMarco);
+	free_frame(DIR_FRAME(dir));
+}
+
+/*
+ * sys_exit_thread - termina el thread que lo llama
+ * Se encarga de comprobar si es necesario liberar el directorio comprobando las referencias restantes.
+ */
+void sys_exit_thread(void)
+{
+	struct task_struct *t = current();
+    int last = list_empty(&t->threads);
+
+    // se borra el thread de la lista y si es el último thread
+    // se libera su espacio
+    list_del(&t->threads);
+    if (last) free_user_space(get_DIR(t));
+	
+	free_frame(((unsigned int) t) >> 12); // liberar PCB
+	sched_next_rr(); // no vuelve
+}
+
+/*
+ * kill_threads - elimina los threads dentro de una queue asociados al directorio dir
+ *
+ * Recorre queue buscando tareas que coincidan con su directorio dir, si es así se elimina de la 
+ * lista, se decrementa el numero de referencias del directorio y se libera el PCB.
+ * Devuelve un int para poder notificar si se ha eliminado el head de la queue de bloqueados.
+
+static int kill_threads(struct list_head *queue, page_table_entry *dir)
+{
+	struct list_head *pos, *n;
+	int head_killed = 0;
+
+	list_for_each_safe(pos, n, queue) { // safe es necesario ya que estamos borrando pos.
+		struct task_struct *t = list_head_to_task_struct(pos);
+		if (get_DIR(t) == dir) {
+			if (pos == list_first(queue)) head_killed = 1;
+			list_del(pos);
+			dir_refs[DIR_FRAME(dir)]--;
+			free_frame(((unsigned int) t) >> 12);
+		}
+	}
+	return head_killed;
+}
+*/
+
+/*
+ * sys_exit - destruye el proceso actual y cede la CPU a otro
+ * 
+ * Programado para que destruya todos los threads asociados a un proceso, identificamos
+ * los threads asociados a un proceso mediante su PCB que está
+ * enlazado a los demás threads por una list_head. Como todos los
+ * threads están en una cola list_del los saca de ella. Si se mata
+ * al lector activo de blocked se pasa el turno al siguiente como
+ * haría sys_read al acabar.
+ */
+void sys_exit(void)
+{
+	struct task_struct *curr = current();
+    struct list_head *pos, *n;
+    int lector_muerto = 0;
+
+    list_for_each_safe(pos, n, &curr->threads) {
+      struct task_struct *t = list_entry(pos, struct task_struct, threads);
+      if (list_first(&blocked) == &t -> list) lector_muerto = 1;
+      list_del(&t->list); // eliminar de la cola en la que se encuentre
+      list_del(pos); // eliminar de la lista de threads
+      free_frame(((unsigned int) t) >> 12);
+    }
+
+    if (lector_muerto && !list_empty(&blocked)) {
+      kb_wanted = 1;
+      update_process_state_rr(list_head_to_task_struct(list_first(&blocked)), &readyqueue);
+    }
+
+	sys_exit_thread();
+}
+
+
+
+/*
  * sys_exit - destruye el proceso actual y cede la CPU a otro
  *
  * Parámetros:
@@ -212,7 +368,7 @@ int sys_fork(void)
  * Se llama a sched_next_rr y no a schedule, que devolvería este proceso a la
  * readyqueue. Como un proceso en ejecución no está en ninguna cola no hay que
  * sacarlo de ninguna.
- */
+ 
 void sys_exit(void)
 {
   struct task_struct *t = current();
@@ -234,7 +390,7 @@ void sys_exit(void)
 
   sched_next_rr(); // no vuelve
 }
-
+*/
 
 
 int sys_read(char *b, int maxchars) {

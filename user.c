@@ -1,4 +1,7 @@
 #include <libc.h>
+#include <errno.h>
+
+extern int errno;
 
 int pid, result1, result2;
 
@@ -122,9 +125,242 @@ void test_screen(void)
   pausa();
 }
 
+// funciones pruebas threads
+
+#define NHILOS 4
+
+char pila_a[4096];
+char pila_b[4096];
+char pilas[NHILOS][4096];
+
+volatile int compartida = 0;
+volatile int pid_hilo = 0;
+
+char *volatile heap_main = 0;
+char *volatile heap_hilo = 0;
+
+// Espera activa de ticks 
+void espera(int ticks)
+{
+	int inicio = gettime();
+	while(gettime() - inicio < ticks);
+}
+
+void hilo_basico(void *arg)
+{
+	pid_hilo = getpid();
+	compartida = 42;
+	exit_thread();
+}
+
+// reserva en la tabla de usuario compartida y lee lo que escribió el main
+void hilo_heap(void *arg)
+{
+	char *q = malloc(100);
+	q[0] = heap_main[0] + 1;
+	heap_hilo = q;
+	exit_thread();
+}
+
+
+volatile int resultado[NHILOS];
+
+// copia id  en su propia pila incrementa arrancados para notificar al main que puede crear
+// el siguiente, almacena su resultado en su índice del vector respectivo. 
+void hilo_cuenta(void *arg)
+{
+	int id = (int) arg; // aquí comprobamos que efectivamente
+                        // el argumento se recibe
+	int i, suma = 0;
+	for (i = 0; i < 1000000; i++) suma += id + 1;
+	resultado[id] = suma;
+	exit_thread();
+}
+
+// comportamiento de fork desde un thread
+volatile int valor_fork = 1;
+volatile int fork_hecho = 0;
+
+void hilo_fork(void *Arg)
+{
+	int r = fork();
+	if (r == 0) {
+		valor_fork = 2;
+		print("OK hijo del fork hecho desde un thread: vivo\n");
+		exit();
+	}
+	if (r < 0) perror("ERRROR: fork desde thread\n");
+	fork_hecho = 1;
+	exit_thread();
+}
+
+volatile int ciclos = 0;
+
+void hilo_empty(void *arg)
+{
+	ciclos++;
+	exit_thread();
+}
+
+// exit mata a todos los threads
+void hilo_infinito(void *arg)
+{
+	while(1);
+}
+
+// el main hace exit thread pero este thread continua
+char * volatile msg_heap = 0;
+
+void hilo_continua(void *arg)
+{
+	espera(100); // tiempo apra que main haga exit_thread
+	print(msg_heap); // si se ha liberado el heap saldrá basura
+	exit_thread(); // liberar el último thread
+}
+
+// matar thread bloqueado en read
+void hilo_read(void *Arg)
+{
+	char b[5];
+	read(b,5); // se bloquea con kb_wanted = 5;
+	print("ERROR lector que han matado ha leído");
+	exit_thread();
+}
+
+void test_threads(void)
+{
+	int i,r;
+	
+	// TEST1: thread basico, se ejecuta commparte variable globales y tiene su propio PID
+	r = create_thread(hilo_basico, 0, &pila_a[4096]);
+	if (r < 0) perror("TEST1 create thread");
+	while (compartida != 42);
+	print("TEST1 OK thread ya ejecutado y memoria compartida\n");
+	if (r == pid_hilo && r != getpid()) print ("OK PID propio y devuelto por create_thread\n");
+	else print("ERROR PID del thread\n");
+
+	// TEST2: heap compartido en los dos sentidos, con la pila del thread en el heap
+	heap_main = malloc(100);
+	heap_main[0] = 'M';
+	char *pila_heap = malloc(4096);
+	if (create_thread(hilo_heap, 0, pila_heap + 4096) < 0) perror("TEST2 create_thread");
+	while (heap_hilo == 0);
+	if (heap_hilo[0] == 'N') print("TEST2 0K heap compartido en ambas direcciones\n");
+	else print("TEST2 ERROR fallo en el heap compartido");
+
+	// TEST3: varios threads a la vez: pilas independientes y planificación entre ellos
+	for (i = 0; i < NHILOS; ++i) {
+		resultado[i] = 0;
+		if (create_thread(hilo_cuenta, (void *) i, &pilas[i][4096]) < 0) perror("TEST3 create_thread");
+	}
+	for (i = 0; i < NHILOS; i++) while (resultado[i] == 0);
+	for (i = 0; i < NHILOS; i++) if (resultado[i] != (i + 1) * 1000000) break;
+	if (i == NHILOS) print("TEST3 OK 4 threads a la vez con pilas propias\n");
+	else {
+		print("TEST3 ERROR resultado del thread ");
+		print_int(i);
+		print("\n");
+	}
+
+	// TEST4: COMPROVACIÓN ERRORES
+	if (create_thread(0, 0, &pila_b[4096]) < 0 && errno == EINVAL) print ("TEST4 OK funcion NULL da EINVAL");
+	else print("TEST4 ERROR funcion NULL\n");
+
+	if (create_thread(hilo_basico, 0, 0) < 0 && errno == EFAULT) print("TEST4 OK pila null da EFAULT\n");
+	else print("TEST4 ERROR pila NULL\n");
+
+	if (create_thread(hilo_basico, 0, (void *) 0x10000) < 0 && errno == EFAULT) print("TEST4 0K pila en el kernel da EFAULT\n");
+	else print("TEST4 ERROR pila en el kernel\n");
+
+	if (create_thread(hilo_basico, 0, (char *) hilo_basico + 8) < 0 && errno == EFAULT) print("TEST4 OK pila en el codigo da EFAULT (no se permite escribir)\n");
+	else print("TEST4 ERROR pila en el codigo\n");
+
+	char * libre = malloc(100);
+	free(libre);
+    if (create_thread(hilo_basico, 0, libre + 100) < 0 && errno == EFAULT) print("TEST4 OK pila en memoria liberada da EFAULT\n");
+    else print("TEST4 ERROR pila en memoria liberada\n");
+
+    compartida = 0;
+    if (create_thread(hilo_basico, 0, &pila_b[4095]) < 0) perror("pila desalineada");
+    while (compartida != 42);
+    print("TEST4 OK pila desalineada aceptada (se redondea)\n");
+
+    // TEST5: fork desde un thread: el hijo copia la memoria sin compartirla y su exit()
+    // no afecta a este proceso
+    char *pila_fork = malloc(4096);
+    if (create_thread(hilo_fork, 0, pila_fork + 4096) < 0) perror("TEST5 create_thread");
+    while (fork_hecho == 0);
+    espera(50);                      // deja acabar al hijo
+    if (valor_fork == 1) print("TEST5 OK el hijo no comparte memoria con el padre\n");
+    else print("TEST5 ERROR el hijo ha cambiado la memoria del padre\n");
+    print("TEST5 OK el exit() del hijo no ha matado a este proceso\n");
+
+    // TEST6: muchos threads, si no se libera el PCB en exit_thread() se acaban los marcos
+    // se rotan pilas garantizando que
+    for (i = 0; i < 2000; ++i) {
+      if (create_thread(hilo_empty, 0, &pilas[i % NHILOS][4096]) < 0) {
+        print("TEST6 ERROR create_thread en bucle iteración ");
+        print_int(i);
+        print("\n");
+        break;
+      }
+      while(ciclos != i + 1);
+    }
+    if (i == 2000) print("TEST6 OK threads liberan su PCB\n");
+
+    // TEST7: exit() mata a todos los threads del proceso y libera su memoria. Si
+    // no funcionara bien se acabarían los marcos y fork fallaría
+    for (i = 0; i < 50; i++) {
+      r = fork();
+      if (r == 0) {
+        create_thread(hilo_infinito, 0, &pila_a[4096]);
+        create_thread(hilo_infinito, 0, &pila_b[4096]);
+        exit();
+      }
+      if (r < 0) {
+        print("TEST7 ERROR fork en iteración ");
+        print_int(i);
+        print("\n");
+        break;
+      }
+      if (i == 50) print ("TEST7 OK exit destruye todos los threads asociados al proceso\n");
+    }
+
+    //TEST8: main de un proceso hace exit_thread y el thread creado sigue vivo
+    r = fork();
+    if (r == 0) {
+      char *m = "TEST8 OK el thread sigue vivo tras el exit_thread del main\n";
+      msg_heap = malloc(100);
+      for (i = 0; m[i]; i++) msg_heap[i] = m[i];
+      msg_heap[i] = 0;
+      create_thread(hilo_continua, 0, &pila_a[4096]);
+      exit_thread(); // el thread creado responderá al test
+    }
+    espera(20);
+
+    // por si el test anterior ha fallado limpiamos los marcos usados por el thread creado
+    // anterior con un fork
+    if (fork() == 0) exit();
+
+    espera(200);
+
+    // TEST9: matar a un thread bloqueado en el read pasa el turno a los siguientes lectores
+    r = fork();
+    if (r == 0) {
+      create_thread(hilo_read, 0, &pila_a[4096]);
+      espera(150); // esperar a que se encole
+      exit(); // mata al lector
+    }
+    espera(60);
+    print("TEST9: PULSAR UNA TECLA: ");
+    pausa();
+    print("\n OK read del padre ha avanzado\n");
+    print ("FIN PRUEBAS THREADS\n");
+
+}
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
-  test_malloc();
+  test_threads();
   while (1) {}
 }
