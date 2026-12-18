@@ -78,15 +78,9 @@ void update_sched_data_rr(void);
 int needs_sched_rr(void);
 void update_process_state_rr(struct task_struct *t, struct list_head *dst_queue);
 void sched_next_rr(void);
+
+// ticks que le quedan al proceso en ejecución (sched.c)
+extern int quantum_left;
 void schedule(void);
-
-
-
-
-
-
-
-
-
 
 #endif  /* __SCHED_H__ */

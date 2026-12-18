@@ -348,7 +348,7 @@ void sys_exit(void)
 
     list_for_each_safe(pos, n, &curr->threads) {
       struct task_struct *t = list_entry(pos, struct task_struct, threads);
-      if (list_first(&blocked) == &t -> list) lector_muerto = 1;
+      if (t == lector_actual) lector_muerto = 1;
       if (t->sem_waiting) t->sem_waiting->count++; //deshacer el decremento de presencia en la list
       list_del(&t->list); // eliminar de la cola en la que se encuentre
       list_del(pos); // eliminar de la lista de threads
@@ -356,10 +356,7 @@ void sys_exit(void)
       free_frame(((unsigned int) t) >> 12);
     }
 
-    if (lector_muerto && !list_empty(&blocked)) {
-      kb_wanted = 1;
-      update_process_state_rr(list_head_to_task_struct(list_first(&blocked)), &readyqueue);
-    }
+    if (lector_muerto) pasar_turno_teclado();
 
 	sys_exit_thread();
 }
@@ -418,10 +415,13 @@ int sys_read(char *b, int maxchars) {
   char buff[BUFF_SIZE];
   int total_read = 0;
 
-  if(!list_empty(&blocked)) {
+  // FIFO: si otro proceso tiene el turno, se espera al final de 'blocked'.
+  // Quien acabe de leer nos despertará y nos dará el turno.
+  if (lector_actual != NULL) {
     update_process_state_rr(current(), &blocked);
     sched_next_rr();
   }
+  else lector_actual = current();
 
   while(total_read < maxchars) {
     
@@ -430,25 +430,25 @@ int sys_read(char *b, int maxchars) {
 
     int bytes_read = readFromBuffer(buff, to_read);
 
-    if(copy_to_user(buff, b + total_read, bytes_read)<0) return -EFAULT;
+    if(copy_to_user(buff, b + total_read, bytes_read)<0) {
+      total_read = -EFAULT;
+      break;
+    }
     total_read += bytes_read;
 
 
     if(total_read < maxchars) {
+      // faltan teclas: se bloquea hasta que keyboard_routine lo despierte
       int rem = maxchars - total_read;
       kb_wanted = (rem > BUFF_SIZE) ? BUFF_SIZE : rem;
-      current()->state = ST_BLOCKED;
-      list_add(&current()->list, &blocked);
+      update_process_state_rr(current(), &blocked);
       sched_next_rr();
     }
 
     
   }
 
-  if(!list_empty(&blocked)) {
-      struct task_struct *t = list_entry(list_first(&blocked), struct task_struct, list);
-      update_process_state_rr(t, &readyqueue);
-  }
+  pasar_turno_teclado();
   return total_read;
 
 }
@@ -501,7 +501,7 @@ int sys_free(char *region) {
 
   int *cab = (int *) region - 1; // la cabecera está justo antes
   unsigned int dir = (unsigned int) cab;
-  if (dir & 0xFFF == 0) return -EINVAL; // no es el inicio de una región si los 12 bits de offset son 0
+  if ((dir & 0xFFF) != 0) return -EINVAL; // malloc pone la cabecera al principio de una página
   if (dir < L_USER_START) return -EINVAL;
 
   int first_page = (dir - L_USER_START) / PAGE_SIZE;

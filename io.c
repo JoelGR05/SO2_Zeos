@@ -21,7 +21,6 @@ Byte attr = 0x02;   // color actual: fondo (bits 4-6) y texto (bits 0-3)
 
 void printc(char c)
 {
-  bochs_out(c);
   if (c=='\n')
   {
     x = 0;
@@ -67,7 +66,6 @@ void printk_color(char *string, Color color){
 }
 
 void printc_color(char c, Color color) {
-  bochs_out(c);
   if (c=='\n')
   {
     x = 0;

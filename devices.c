@@ -2,11 +2,23 @@
 #include <utils.h>
 #include <list.h>
 #include <devices.h>
+#include <sched.h>
 
 // Queue for blocked processes in I/O 
 struct list_head blocked;
 struct keyboard_buffer kb_buff;
 int kb_wanted = 1;   // caracteres que necesita el lector actual
+struct task_struct *lector_actual = NULL;
+
+void pasar_turno_teclado(void)
+{
+  if (list_empty(&blocked)) {
+    lector_actual = NULL;
+    return;
+  }
+  lector_actual = list_head_to_task_struct(list_first(&blocked));
+  update_process_state_rr(lector_actual, &readyqueue);
+}
 
 
 //El estado es global porque una secuencia puede llegar partida en dos write.
@@ -17,6 +29,7 @@ int kb_wanted = 1;   // caracteres que necesita el lector actual
 enum { NORMAL, ESC_VISTO, PARAMS } esc_state = NORMAL;
 int esc_params[MAX_PARAMS]; // los parámetros de la secuencia (fila y columna, o texto y fondo)
 int esc_nparams; // en cuál de los dos parámetros estás escribiendo ahora
+
 
 void run_escape(char code)
 {

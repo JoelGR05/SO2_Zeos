@@ -1,490 +1,342 @@
 #include <libc.h>
-#include <errno.h>
 
-extern int errno;
+/*
+ *
+ * La nave '>' está a la izquierda: se mueve con W/S y dispara con D.
+ * Los enemigos '@' aparecen por la derecha y avanzan hacia la nave.
+ *   - Bala contra enemigo: +1 punto.
+ *   - Enemigo que llega a la columna de la nave: -1 vida.
+ *   - Sin vidas o pulsando Q se acaba el juego.
+ *
+ * Qué se usa de cada milestone:
+ *   - read:         el thread de teclado lee las teclas de una en una.
+ *   - malloc/free:  cada bala y cada enemigo es un 'struct objeto' del heap.
+ *   - pantalla:     ESC[fila;colH (cursor), ESC[texto;fondom (color),
+ *                   ESC[P (borrar un carácter) y ESC[2J (borrar la pantalla).
+ *   - threads:      un thread lee el teclado, el principal mueve y dibuja.
+ *   - semáforos:    'mutex' protege lo compartido entre los dos threads y
+ *                   'sem_fin' avisa de que el thread de teclado ha terminado.
+ */
 
-int pid, result1, result2;
 
-int add(int par1, int par2) {
-  return (par1+par2);
-}
+#define FILA_MARCADOR   0
+#define FILA_MIN        2     // primera fila donde se juega
+#define FILA_MAX        23    // última fila donde se juega
+#define COL_NAVE        2
+#define COL_MAX         78    // la 79 no se usa: printc saltaría de línea
 
-int addAsm(int a, int b);
+#define VIDAS_INICIALES        3
+#define FRAMES_POR_PASO        3    // los enemigos avanzan una casilla cada 3 frames
+#define FRAMES_ENTRE_ENEMIGOS  15   // aparece un enemigo nuevo cada 15 frames
 
-char buf[20];
+// Colores: ESC[texto;fondom
+#define COLOR_NORMAL    "\x1b[7;0m"
+#define COLOR_NAVE      "\x1b[10;0m"
+#define COLOR_BALA      "\x1b[14;0m"
+#define COLOR_ENEMIGO   "\x1b[12;0m"
+#define COLOR_MARCADOR  "\x1b[15;0m"
+#define COLOR_AVISO     "\x1b[15;4m"
 
-void print_int(int v) {
-  char s[12];
-  itoa(v, s);
-  write(1, s, strlen(s));
-}
 
-/* Pruebas del milestone 3 (malloc/free) */
-void test_malloc(void)
-{
-  int i;
 
-  // 1) malloc + escribir y leer (5000 bytes + cabecera = 2 paginas)
-  char *p = malloc(5000);   /*buffer local antes de escribir */
-  if (p == 0) write(1, "FALLO malloc\n", 13);
-  for (i = 0; i < 5000; i++) p[i] = 'A' + (i % 26);
-  write(1, "1) p: ", 6); write(1, p, 10); // ABCDEFGHIJ
-  write(1, " fin: ", 6); write(1, p + 4990, 10);
-  write(1, "\n", 1);
+enum tipo { BALA, ENEMIGO };
 
-  // 2) Herencia en el fork: copia, no memoria compartida
-  if (fork() == 0) {
-    write(1, "2) hijo ve: ", 12); write(1, p, 10);  // ABCDEFGHIJ
-    p[0] = 'Z';                                       // solo cambia la suya
-    write(1, " hijo cambia a: ", 16); write(1, p, 1);
-    write(1, "\n", 1);
-    exit();
-  }
-  for (volatile int j = 0; j < 10000000; j++);        // espera al hijo
-  write(1, "   padre sigue viendo: ", 23); write(1, p, 1);   // A
-  write(1, "\n", 1);
+struct objeto {
+  enum tipo tipo;
+  int fila, col;
+  int destruido;          // se libera al final del frame
+  struct objeto *sig;
+};
 
-  // 3) free y reutilizacion del hueco
-  char *q = malloc(100);
-  free(p);
-  char *r = malloc(100);  // debe reutilizar el de p
-  write(1, "3) reutiliza hueco (1=si): ", 27); print_int(r == p);
-  write(1, "\n", 1);
+struct objeto *objetos = 0;   // balas y enemigos, todos en la misma lista
+int fila_nave = (FILA_MIN + FILA_MAX) / 2;
+int puntos = 0;
+int vidas = VIDAS_INICIALES;
+int frame = 0;
 
-  // 4) Errores
-  if (malloc(0) == 0)           write(1, "4) OK malloc(0) -> NULL\n", 24);
-  free(r);
-  if (free(r) < 0)              write(1, "   OK doble free rechazado\n", 27);
-  if (free(0) < 0)              write(1, "   OK free(NULL) rechazado\n", 27);
-  if (free(q + 16) < 0)         write(1, "   OK free a mitad rechazado\n", 29);
-  if (malloc(4096 * 2000) == 0) write(1, "   OK malloc enorme -> NULL\n", 28);
 
-  // 5) access_ok: write desde el heap valido, desde una region liberada no
-  char *t = malloc(20);
-  for (i = 0; i < 20; i++) t[i] = 'x';
-  if (write(1, t, 0) == 0 && write(1, t, 20) == 20) write(1, "\n   OK write desde heap\n", 25);
-  free(t);
-  if (write(1, t, 20) < 0) write(1, "   OK write de region liberada -> error\n", 41);
 
-  // 6) Sin limite de regiones: muchos mallocs pequenos
-  int n = 0;
-  while (n < 100 && malloc(1) != 0) n++;
-  write(1, "6) mallocs pequenos (100=sin limite): ", 38); print_int(n);
-  write(1, "\n", 1);
+char pila_teclado[4096];
+int mutex;                    // protege 'tecla' y 'fin'
+int sem_fin;                  // el thread de teclado hace signal al acabar
+volatile char tecla = 0;      // última tecla pulsada, 0 si no hay ninguna
+volatile int fin = 0;         // 1 cuando el juego ha acabado
 
-  }
 
-void print(char *s)
-{
-  write(1, s, strlen(s));
-}
 
-void pausa(void)
+// Lee teclas y deja la última en 'tecla'. Acaba con Q o cuando el juego
+// ya ha terminado.
+void hilo_teclado(void *arg)
 {
   char c;
-  read(&c, 1);
-}
+  int seguir = 1;
 
-void test_screen(void)
-{
-  print("\x1b[7;0m\x1b[2J");   // gris sobre negro, borrar pantalla
-  pausa();               
-  print("1) Pantalla borrada, cursor en (0,0)");
-  pausa();
+  while (seguir) {
+    read(&c, 1);                      // se bloquea hasta que hay una tecla
 
-  print("\x1b[5;10H2) Fila 5, columna 10");
-  pausa();
-
-  print("\x1b[7;10H\x1b[4;0m3) Rojo sobre negro ");
-  pausa();
-  print("\x1b[15;1mBlanco sobre azul");
-  pausa();
-  print("\x1b[14;2m Amarillo sobre verde \x1b[7;0m");
-  pausa();
-
-  print("\x1b[9;10H4) Borrar la X: [X]");
-  pausa();
-  print("\x1b[9;27H\x1b[P");                        // la X está en la columna 27
-  pausa();
-
-  print("\x1b[11;10H5) Secuencia partida en dos write: "); // comprobamos esto porque el sys_write escribe a trozos y llama a sys_write_console una vez por trozo
-  pausa();
-  print("\x1b[2;");                                  // primera mitad
-  pausa();
-  print("0mVERDE\x1b[7;0m");                         // segunda mitad
-  pausa();
-
-  print("\x1b[13;10H6) Fuera de rango (no se mueve): ");
-  pausa();
-  print("\x1b[99;99HOK");
-  pausa();
-
-  print("\x1b[15;10H7) Esquina abajo a la derecha ->");
-  pausa();
-  print("\x1b[24;79H*");
-  pausa();
-}
-
-// funciones pruebas threads
-
-#define NHILOS 4
-
-char pila_a[4096];
-char pila_b[4096];
-char pilas[NHILOS][4096];
-
-volatile int compartida = 0;
-volatile int pid_hilo = 0;
-
-char *volatile heap_main = 0;
-char *volatile heap_hilo = 0;
-
-// Espera activa de ticks 
-void espera(int ticks)
-{
-	int inicio = gettime();
-	while(gettime() - inicio < ticks);
-}
-
-void hilo_basico(void *arg)
-{
-	pid_hilo = getpid();
-	compartida = 42;
-	exit_thread();
-}
-
-// reserva en la tabla de usuario compartida y lee lo que escribió el main
-void hilo_heap(void *arg)
-{
-	char *q = malloc(100);
-	q[0] = heap_main[0] + 1;
-	heap_hilo = q;
-	exit_thread();
-}
-
-
-volatile int resultado[NHILOS];
-
-// copia id  en su propia pila incrementa arrancados para notificar al main que puede crear
-// el siguiente, almacena su resultado en su índice del vector respectivo. 
-void hilo_cuenta(void *arg)
-{
-	int id = (int) arg; // aquí comprobamos que efectivamente
-                        // el argumento se recibe
-	int i, suma = 0;
-	for (i = 0; i < 1000000; i++) suma += id + 1;
-	resultado[id] = suma;
-	exit_thread();
-}
-
-// comportamiento de fork desde un thread
-volatile int valor_fork = 1;
-volatile int fork_hecho = 0;
-
-void hilo_fork(void *Arg)
-{
-	int r = fork();
-	if (r == 0) {
-		valor_fork = 2;
-		print("OK hijo del fork hecho desde un thread: vivo\n");
-		exit();
-	}
-	if (r < 0) perror("ERRROR: fork desde thread\n");
-	fork_hecho = 1;
-	exit_thread();
-}
-
-volatile int ciclos = 0;
-
-void hilo_empty(void *arg)
-{
-	ciclos++;
-	exit_thread();
-}
-
-// exit mata a todos los threads
-void hilo_infinito(void *arg)
-{
-	while(1);
-}
-
-// el main hace exit thread pero este thread continua
-char * volatile msg_heap = 0;
-
-void hilo_continua(void *arg)
-{
-	espera(100); // tiempo apra que main haga exit_thread
-	print(msg_heap); // si se ha liberado el heap saldrá basura
-	exit_thread(); // liberar el último thread
-}
-
-// matar thread bloqueado en read
-void hilo_read(void *Arg)
-{
-	char b[5];
-	read(b,5); // se bloquea con kb_wanted = 5;
-	print("ERROR lector que han matado ha leído");
-	exit_thread();
-}
-
-void test_threads(void)
-{
-	int i,r;
-	
-	// TEST1: thread basico, se ejecuta commparte variable globales y tiene su propio PID
-	r = create_thread(hilo_basico, 0, &pila_a[4096]);
-	if (r < 0) perror("TEST1 create thread");
-	while (compartida != 42);
-	print("TEST1 OK thread ya ejecutado y memoria compartida\n");
-	if (r == pid_hilo && r != getpid()) print ("OK PID propio y devuelto por create_thread\n");
-	else print("ERROR PID del thread\n");
-
-	// TEST2: heap compartido en los dos sentidos, con la pila del thread en el heap
-	heap_main = malloc(100);
-	heap_main[0] = 'M';
-	char *pila_heap = malloc(4096);
-	if (create_thread(hilo_heap, 0, pila_heap + 4096) < 0) perror("TEST2 create_thread");
-	while (heap_hilo == 0);
-	if (heap_hilo[0] == 'N') print("TEST2 0K heap compartido en ambas direcciones\n");
-	else print("TEST2 ERROR fallo en el heap compartido");
-
-	// TEST3: varios threads a la vez: pilas independientes y planificación entre ellos
-	for (i = 0; i < NHILOS; ++i) {
-		resultado[i] = 0;
-		if (create_thread(hilo_cuenta, (void *) i, &pilas[i][4096]) < 0) perror("TEST3 create_thread");
-	}
-	for (i = 0; i < NHILOS; i++) while (resultado[i] == 0);
-	for (i = 0; i < NHILOS; i++) if (resultado[i] != (i + 1) * 1000000) break;
-	if (i == NHILOS) print("TEST3 OK 4 threads a la vez con pilas propias\n");
-	else {
-		print("TEST3 ERROR resultado del thread ");
-		print_int(i);
-		print("\n");
-	}
-
-	// TEST4: COMPROVACIÓN ERRORES
-	if (create_thread(0, 0, &pila_b[4096]) < 0 && errno == EINVAL) print ("TEST4 OK funcion NULL da EINVAL");
-	else print("TEST4 ERROR funcion NULL\n");
-
-	if (create_thread(hilo_basico, 0, 0) < 0 && errno == EFAULT) print("TEST4 OK pila null da EFAULT\n");
-	else print("TEST4 ERROR pila NULL\n");
-
-	if (create_thread(hilo_basico, 0, (void *) 0x10000) < 0 && errno == EFAULT) print("TEST4 0K pila en el kernel da EFAULT\n");
-	else print("TEST4 ERROR pila en el kernel\n");
-
-	if (create_thread(hilo_basico, 0, (char *) hilo_basico + 8) < 0 && errno == EFAULT) print("TEST4 OK pila en el codigo da EFAULT (no se permite escribir)\n");
-	else print("TEST4 ERROR pila en el codigo\n");
-
-	char * libre = malloc(100);
-	free(libre);
-    if (create_thread(hilo_basico, 0, libre + 100) < 0 && errno == EFAULT) print("TEST4 OK pila en memoria liberada da EFAULT\n");
-    else print("TEST4 ERROR pila en memoria liberada\n");
-
-    compartida = 0;
-    if (create_thread(hilo_basico, 0, &pila_b[4095]) < 0) perror("pila desalineada");
-    while (compartida != 42);
-    print("TEST4 OK pila desalineada aceptada (se redondea)\n");
-
-    // TEST5: fork desde un thread: el hijo copia la memoria sin compartirla y su exit()
-    // no afecta a este proceso
-    char *pila_fork = malloc(4096);
-    if (create_thread(hilo_fork, 0, pila_fork + 4096) < 0) perror("TEST5 create_thread");
-    while (fork_hecho == 0);
-    espera(50);                      // deja acabar al hijo
-    if (valor_fork == 1) print("TEST5 OK el hijo no comparte memoria con el padre\n");
-    else print("TEST5 ERROR el hijo ha cambiado la memoria del padre\n");
-    print("TEST5 OK el exit() del hijo no ha matado a este proceso\n");
-
-    // TEST6: muchos threads, si no se libera el PCB en exit_thread() se acaban los marcos
-    // se rotan pilas garantizando que
-    for (i = 0; i < 2000; ++i) {
-      if (create_thread(hilo_empty, 0, &pilas[i % NHILOS][4096]) < 0) {
-        print("TEST6 ERROR create_thread en bucle iteración ");
-        print_int(i);
-        print("\n");
-        break;
-      }
-      while(ciclos != i + 1);
-    }
-    if (i == 2000) print("TEST6 OK threads liberan su PCB\n");
-
-    // TEST7: exit() mata a todos los threads del proceso y libera su memoria. Si
-    // no funcionara bien se acabarían los marcos y fork fallaría
-    for (i = 0; i < 50; i++) {
-      r = fork();
-      if (r == 0) {
-        create_thread(hilo_infinito, 0, &pila_a[4096]);
-        create_thread(hilo_infinito, 0, &pila_b[4096]);
-        exit();
-      }
-      if (r < 0) {
-        print("TEST7 ERROR fork en iteración ");
-        print_int(i);
-        print("\n");
-        break;
-      }
-      if (i == 50) print ("TEST7 OK exit destruye todos los threads asociados al proceso\n");
-    }
-
-    //TEST8: main de un proceso hace exit_thread y el thread creado sigue vivo
-    r = fork();
-    if (r == 0) {
-      char *m = "TEST8 OK el thread sigue vivo tras el exit_thread del main\n";
-      msg_heap = malloc(100);
-      for (i = 0; m[i]; i++) msg_heap[i] = m[i];
-      msg_heap[i] = 0;
-      create_thread(hilo_continua, 0, &pila_a[4096]);
-      exit_thread(); // el thread creado responderá al test
-    }
-    espera(20);
-
-    // por si el test anterior ha fallado limpiamos los marcos usados por el thread creado
-    // anterior con un fork
-    if (fork() == 0) exit();
-
-    espera(200);
-
-    // TEST9: matar a un thread bloqueado en el read pasa el turno a los siguientes lectores
-    r = fork();
-    if (r == 0) {
-      create_thread(hilo_read, 0, &pila_a[4096]);
-      espera(150); // esperar a que se encole
-      exit(); // mata al lector
-    }
-    espera(60);
-    print("TEST9: PULSAR UNA TECLA: ");
-    pausa();
-    print("\n OK read del padre ha avanzado\n");
-    print ("FIN PRUEBAS THREADS\n");
-
-}
-
-
-volatile int sem_id, sem_fin;
-volatile int contador_sc = 0;
-volatile int hechos = 0;
-
-/* 3) exclusión mutua: dos threads suman con una sección crítica */
-void hilo_suma(void *arg)
-{
-  int i;
-  for (i = 0; i < 10000; i++) {
-    semWait(sem_id);
-    int v = contador_sc;          // leer-sumar-escribir: no atómico
-    contador_sc = v + 1;
-    semSignal(sem_id);
+    semWait(mutex);
+    tecla = c;
+    seguir = (c != 'q' && !fin);
+    semSignal(mutex);
   }
-  semSignal(sem_fin);             // avisa al main de que ha acabado
+
+  semSignal(sem_fin);
   exit_thread();
 }
 
-/* 4) y 5) un thread espera en un semáforo a 0 */
-volatile int resultado_wait = 0;
-volatile int errno_wait = 0;
-
-void hilo_espera(void *arg)
+// Devuelve la última tecla pulsada (0 si no hay) y la marca como leída
+char coger_tecla(void)
 {
-  resultado_wait = semWait((int) arg);
-  errno_wait = errno;
-  hechos++;
-  exit_thread();
+  char c;
+
+  semWait(mutex);
+  c = tecla;
+  tecla = 0;
+  semSignal(mutex);
+
+  return c;
 }
 
-/* 6) el creador muere y su semáforo desaparece */
-void hilo_crea_y_muere(void *arg)
+
+// Todo lo de un frame se acumula en 'pantalla' y se escribe con un solo
+// write en mostrar(). Así no se ve a medias.
+
+char pantalla[4096];
+int pantalla_len = 0;
+
+void escribir(char *texto)
 {
-  sem_id = semCreate(0);
-  exit_thread();                  // debe destruir sem_id
+  while (*texto && pantalla_len < (int) sizeof(pantalla))
+    pantalla[pantalla_len++] = *texto++;
 }
 
-void test_sems(void)
+void escribir_numero(int n)
 {
-  int s, s2, r;
+  char texto[12];
+  itoa(n, texto);
+  escribir(texto);
+}
 
-  // 1) creación: ID de usuario >= 100000
-  s = semCreate(1);
-  if (s >= 100000) print("SEM1 OK ID de usuario >= 100000\n");
-  else { print("SEM1 ERROR ID "); print_int(s); print("\n"); }
+void escribir_en(int fila, int col, char *texto)
+{
+  escribir("\x1b[");
+  escribir_numero(fila);
+  escribir(";");
+  escribir_numero(col);
+  escribir("H");
+  escribir(texto);
+}
 
-  // 2) errores
-  if (semCreate(-1) < 0 && errno == EINVAL) print("SEM2 OK valor inicial negativo -> EINVAL\n");
-  else print("SEM2 ERROR valor negativo\n");
-  if (semWait(5) < 0 && errno == EINVAL) print("SEM2 OK ID del sistema -> EINVAL\n");
-  else print("SEM2 ERROR ID del sistema\n");
-  if (semSignal(100000 + 63) < 0 && errno == EINVAL) print("SEM2 OK ID sin crear -> EINVAL\n");
-  else print("SEM2 ERROR ID sin crear\n");
-  semDestroy(s);
-  if (semWait(s) < 0 && errno == EINVAL) print("SEM2 OK semaforo destruido -> EINVAL\n");
-  else print("SEM2 ERROR semaforo destruido\n");
+void mostrar(void)
+{
+  write(1, pantalla, pantalla_len);
+  pantalla_len = 0;
+}
 
-  // 3) exclusión mutua: el total debe ser exacto
-  sem_id = semCreate(1);
-  sem_fin = semCreate(0);
-  contador_sc = 0;
-  create_thread(hilo_suma, 0, &pilas[0][4096]);
-  create_thread(hilo_suma, 0, &pilas[1][4096]);
-  semWait(sem_fin);               // el main se bloquea: no gasta CPU
+
+
+void crear_objeto(enum tipo tipo, int fila, int col)
+{
+  struct objeto *o = (struct objeto *) malloc(sizeof(struct objeto));
+  if (o == 0) return;                 // sin memoria: no se crea
+
+  o->tipo = tipo;
+  o->fila = fila;
+  o->col = col;
+  o->destruido = 0;
+  o->sig = objetos;
+  objetos = o;
+}
+
+// Libera los objetos marcados como destruidos
+void liberar_destruidos(void)
+{
+  struct objeto **p = &objetos;
+
+  while (*p) {
+    struct objeto *o = *p;
+    if (o->destruido) {
+      *p = o->sig;                    // se quita de la lista
+      free((char *) o);
+    }
+    else p = &o->sig;
+  }
+}
+
+void liberar_todos(void)
+{
+  struct objeto *o;
+  for (o = objetos; o; o = o->sig) o->destruido = 1;
+  liberar_destruidos();
+}
+
+// Generador de números aleatorios 
+unsigned int semilla = 1;
+
+int aleatorio(int max)
+{
+  semilla = semilla * 1103515245 + 12345;
+  return (semilla >> 16) % max;
+}
+
+
+// Borra la nave y los objetos de donde están, antes de moverlos.
+// ESC[P borra el carácter que hay en la posición del cursor.
+#define BORRAR_CARACTER "\x1b[P"
+
+void borrar(void)
+{
+  struct objeto *o;
+
+  escribir(COLOR_NORMAL);
+  escribir_en(fila_nave, COL_NAVE, BORRAR_CARACTER);
+  for (o = objetos; o; o = o->sig) escribir_en(o->fila, o->col, BORRAR_CARACTER);
+}
+
+void mover_nave(char c)
+{
+  if (c == 'w' && fila_nave > FILA_MIN) fila_nave--;
+  if (c == 's' && fila_nave < FILA_MAX) fila_nave++;
+  if (c == 'd') crear_objeto(BALA, fila_nave, COL_NAVE + 1);
+}
+
+// Las balas avanzan cada frame y los enemigos cada FRAMES_POR_PASO
+void mover_objetos(void)
+{
+  struct objeto *o;
+
+  for (o = objetos; o; o = o->sig) {
+    if (o->tipo == BALA) {
+      o->col++;
+      if (o->col > COL_MAX) o->destruido = 1;          // ha salido de la pantalla
+    }
+    else if (frame % FRAMES_POR_PASO == 0) {
+      o->col--;
+      if (o->col <= COL_NAVE) {                        // ha llegado a la nave
+        o->destruido = 1;
+        vidas--;
+      }
+    }
+  }
+}
+
+void crear_enemigos(void)
+{
+  if (frame % FRAMES_ENTRE_ENEMIGOS == 0)
+    crear_objeto(ENEMIGO, FILA_MIN + aleatorio(FILA_MAX - FILA_MIN + 1), COL_MAX);
+}
+
+// Una bala y un enemigo chocan si están en la misma fila y a distancia
+// 1 como mucho (si no, podrían cruzarse sin tocarse)
+int chocan(struct objeto *bala, struct objeto *enemigo)
+{
+  int distancia = bala->col - enemigo->col;
+  return bala->fila == enemigo->fila && distancia >= -1 && distancia <= 1;
+}
+
+void comprobar_choques(void)
+{
+  struct objeto *bala, *enemigo;
+
+  for (bala = objetos; bala; bala = bala->sig) {
+    if (bala->tipo != BALA || bala->destruido) continue;
+
+    for (enemigo = objetos; enemigo; enemigo = enemigo->sig) {
+      if (enemigo->tipo != ENEMIGO || enemigo->destruido) continue;
+
+      if (chocan(bala, enemigo)) {
+        bala->destruido = 1;
+        enemigo->destruido = 1;
+        puntos++;
+        break;                        // esta bala ya no sigue
+      }
+    }
+  }
+}
+
+void dibujar(void)
+{
+  struct objeto *o;
+
+  for (o = objetos; o; o = o->sig) {
+    if (o->tipo == BALA) escribir_en(o->fila, o->col, COLOR_BALA "-");
+    else                 escribir_en(o->fila, o->col, COLOR_ENEMIGO "@");
+  }
+  escribir_en(fila_nave, COL_NAVE, COLOR_NAVE ">");
+
+  escribir_en(FILA_MARCADOR, 0, COLOR_MARCADOR "PUNTOS: ");
+  escribir_numero(puntos);
+  escribir("  VIDAS: ");
+  escribir_numero(vidas);
+  escribir("   W/S mover  D disparar  Q salir");
+
+  mostrar();
+}
+
+
+
+void esperar_siguiente_frame(void)
+{
+  int t = gettime();
+  while (gettime() == t);              // un frame por tick de reloj
+  frame++;
+}
+
+// Avisa al thread de teclado y espera a que acabe. Si no se ha salido con Q
+// está bloqueado en read y necesita una última tecla.
+void terminar(int salir_con_q)
+{
+  semWait(mutex);
+  fin = 1;
+  semSignal(mutex);
+
+  escribir_en(12, 30, COLOR_AVISO " GAME OVER - PUNTOS: ");
+  escribir_numero(puntos);
+  escribir(" ");
+  if (!salir_con_q) escribir_en(13, 30, " Pulsa una tecla ");
+  escribir(COLOR_NORMAL);
+  mostrar();
+
   semWait(sem_fin);
-  if (contador_sc == 20000) print("SEM3 OK exclusion mutua (20000)\n");
-  else { print("SEM3 ERROR total "); print_int(contador_sc); print("\n"); }
-  semDestroy(sem_id);
+
+  liberar_todos();
+  semDestroy(mutex);
   semDestroy(sem_fin);
+}
 
-  // 4) bloqueo y desbloqueo: el thread espera hasta el signal
-  s = semCreate(0);
-  hechos = 0;
-  create_thread(hilo_espera, (void *) s, &pilas[0][4096]);
-  espera(30);
-  if (hechos == 0) print("SEM4 OK el thread esta bloqueado\n");
-  else print("SEM4 ERROR el thread no se ha bloqueado\n");
-  semSignal(s);
-  while (hechos == 0);
-  if (resultado_wait == 0) print("SEM4 OK semSignal lo despierta (semWait = 0)\n");
-  else print("SEM4 ERROR resultado de semWait\n");
+void juego(void)
+{
+  char c = 0;
 
-  // 5) destruir con un thread bloqueado: su semWait devuelve -1 y EIDRM
-  hechos = 0;
-  create_thread(hilo_espera, (void *) s, &pilas[0][4096]);
-  espera(30);
-  semDestroy(s);
-  while (hechos == 0);
-  if (resultado_wait < 0 && errno_wait == EIDRM) print("SEM5 OK destruir despierta con EIDRM\n");
-  else print("SEM5 ERROR destruir con bloqueados\n");
+  mutex = semCreate(1);
+  sem_fin = semCreate(0);
+  create_thread(hilo_teclado, 0, pila_teclado + sizeof(pila_teclado));
 
-  // 6) solo el creador destruye, y si muere su semáforo desaparece
-  s2 = semCreate(0);
-  sem_id = -1;
-  create_thread(hilo_crea_y_muere, 0, &pilas[0][4096]);
-  espera(30);
-  if (semSignal(sem_id) < 0 && errno == EINVAL) print("SEM6 OK el semaforo del thread muerto ya no existe\n");
-  else print("SEM6 ERROR el semaforo sobrevive a su creador\n");
-  r = fork();
-  if (r == 0) {
-    if (semDestroy(s2) < 0 && errno == EPERM) print("SEM6 OK otro thread no puede destruirlo -> EPERM\n");
-    else print("SEM6 ERROR destruido por otro thread\n");
-    exit();
+  semilla = gettime();
+
+  escribir(COLOR_NORMAL "\x1b[2J"); // borrar pantalla
+
+  while (vidas > 0) {
+    esperar_siguiente_frame();
+
+    c = coger_tecla();
+    if (c == 'q') break;
+
+    borrar();
+    mover_nave(c);
+    mover_objetos();
+    crear_enemigos();
+    comprobar_choques();
+    liberar_destruidos();
+    dibujar();
   }
-  espera(30);
 
-  // 7) exit() con un thread bloqueado en un semáforo: el contador se restaura
-  r = fork();
-  if (r == 0) {
-    create_thread(hilo_espera, (void *) s2, &pilas[0][4096]);  // count: 0 -> -1
-    espera(30);
-    exit();                                                    // count: -1 -> 0
-  }
-  espera(60);
-  semSignal(s2);           // count: 0 -> 1 (si no se restauró: -1 -> 0)
-  semWait(s2);             // no debe bloquearse
-  print("SEM7 OK exit() restaura el contador del semaforo\n");
-  semDestroy(s2);
-
-  print("Fin pruebas semaforos\n");
+  terminar(c == 'q');
 }
 
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
-  test_sems();
+  juego();
   while (1) {}
 }

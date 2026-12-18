@@ -14,6 +14,15 @@ extern struct list_head blocked;
 extern struct keyboard_buffer kb_buff;
 extern int kb_wanted;
 
+// Proceso que tiene el turno del teclado (dentro de read), o NULL si no hay.
+// Puede estar ejecutándose, en la readyqueue o en 'blocked' esperando teclas.
+// Los demás lectores esperan su turno en 'blocked', por orden de llegada.
+struct task_struct;
+extern struct task_struct *lector_actual;
+
+// Da el turno del teclado al primero que espera en 'blocked' (o a nadie)
+void pasar_turno_teclado(void);
+
 
 int sys_write_console(char *buffer,int size);
 

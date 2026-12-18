@@ -118,10 +118,14 @@ int keyboard_routine() {
     char c = char_map[b_read & 0x7F];
     if (c != '\0') {
       if (addToBuffer(c) == 0) {
-        if (!list_empty(&blocked) && kb_buff.count >= kb_wanted) {
-          struct list_head *blocked_process = list_first(&blocked);
-          struct task_struct *task = list_entry(blocked_process, struct task_struct, list);
-          update_process_state_rr(task, &readyqueue);
+        // solo se despierta al lector que tiene el turno, y si ya tiene
+        // las teclas que le faltaban
+        if (lector_actual != NULL && lector_actual->state == ST_BLOCKED &&
+            kb_buff.count >= kb_wanted) {
+          update_process_state_rr(lector_actual, &readyqueue);
+          // el lector no espera a que el proceso actual agote su quantum:
+          // en el siguiente tick se cambia de proceso y lee la tecla
+          quantum_left = 0;
         }
       }
     }
